@@ -1,0 +1,384 @@
+name: Build RIYA APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: 8.9
+      - name: Create RIYA project files
+        run: |
+          mkdir -p riya && cd riya
+          cat > 'settings.gradle' << 'RIYAEOF'
+          pluginManagement {
+              repositories { google(); mavenCentral(); gradlePluginPortal() }
+          }
+          dependencyResolutionManagement {
+              repositories { google(); mavenCentral() }
+          }
+          rootProject.name = "RIYA AI"
+          include ':app'
+          RIYAEOF
+          cat > 'build.gradle' << 'RIYAEOF'
+          plugins {
+              id 'com.android.application' version '8.5.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.24' apply false
+          }
+          RIYAEOF
+          cat > 'gradle.properties' << 'RIYAEOF'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          RIYAEOF
+          mkdir -p app
+          cat > 'app/build.gradle' << 'RIYAEOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.riya.ai'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.riya.ai"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 1
+                  versionName "0.1"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          RIYAEOF
+          mkdir -p app/src/main
+          cat > 'app/src/main/AndroidManifest.xml' << 'RIYAEOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+              <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent>
+                  <intent><action android:name="android.speech.RecognitionService" /></intent>
+                  <intent><action android:name="android.intent.action.TTS_SERVICE" /></intent>
+              </queries>
+              <application
+                  android:label="RIYA AI"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:screenOrientation="portrait">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          RIYAEOF
+          mkdir -p app/src/main/java/com/riya/ai
+          cat > 'app/src/main/java/com/riya/ai/MainActivity.kt' << 'RIYAEOF'
+          package com.riya.ai
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.graphics.Color
+          import android.graphics.Typeface
+          import android.graphics.drawable.GradientDrawable
+          import android.net.ConnectivityManager
+          import android.net.NetworkCapabilities
+          import android.os.Bundle
+          import android.provider.AlarmClock
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import android.speech.tts.TextToSpeech
+          import android.view.Gravity
+          import android.view.View
+          import android.view.WindowManager
+          import android.widget.Button
+          import android.widget.LinearLayout
+          import android.widget.TextView
+          import java.text.SimpleDateFormat
+          import java.util.Date
+          import java.util.Locale
+
+          class MainActivity : Activity(), TextToSpeech.OnInitListener {
+
+              private lateinit var tts: TextToSpeech
+              private var ttsReady = false
+              private var recognizer: SpeechRecognizer? = null
+              private var listening = false
+
+              private lateinit var statusText: TextView
+              private lateinit var micIndicator: TextView
+              private lateinit var subtitle: TextView
+              private lateinit var micButton: Button
+
+              private val aliases = mapOf(
+                  "व्हाट्सएप" to "whatsapp", "व्हाट्सऐप" to "whatsapp", "वॉट्सएप" to "whatsapp",
+                  "यूट्यूब" to "youtube", "कैमरा" to "camera", "सेटिंग" to "settings",
+                  "क्रोम" to "chrome", "गैलरी" to "gallery", "कैलकुलेटर" to "calculator",
+                  "घड़ी" to "clock", "फोन" to "phone", "मैसेज" to "messages"
+              )
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                  buildUi()
+                  tts = TextToSpeech(this, this)
+                  refreshStatus()
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                  }
+              }
+
+              private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+              private fun buildUi() {
+                  val root = LinearLayout(this)
+                  root.orientation = LinearLayout.VERTICAL
+                  root.setPadding(dp(20), dp(40), dp(20), dp(30))
+                  root.background = GradientDrawable(
+                      GradientDrawable.Orientation.TOP_BOTTOM,
+                      intArrayOf(Color.parseColor("#1A0B3B"), Color.parseColor("#2A1B6B"), Color.parseColor("#0B1F4D"))
+                  )
+
+                  val top = LinearLayout(this)
+                  top.orientation = LinearLayout.HORIZONTAL
+                  statusText = TextView(this)
+                  statusText.setTextColor(Color.parseColor("#7DF9FF"))
+                  statusText.textSize = 14f
+                  micIndicator = TextView(this)
+                  micIndicator.textSize = 14f
+                  micIndicator.gravity = Gravity.END
+                  top.addView(statusText, LinearLayout.LayoutParams(0, -2, 1f))
+                  top.addView(micIndicator, LinearLayout.LayoutParams(0, -2, 1f))
+                  root.addView(top)
+
+                  val title = TextView(this)
+                  title.text = "RIYA AI"
+                  title.textSize = 44f
+                  title.typeface = Typeface.create(Typeface.SERIF, Typeface.BOLD)
+                  title.setTextColor(Color.parseColor("#FFD27D"))
+                  title.gravity = Gravity.CENTER
+                  root.addView(title, LinearLayout.LayoutParams(-1, 0, 1f))
+
+                  subtitle = TextView(this)
+                  subtitle.text = "Namaste! Mic dabao aur bolo."
+                  subtitle.textSize = 20f
+                  subtitle.setTextColor(Color.WHITE)
+                  subtitle.gravity = Gravity.CENTER
+                  subtitle.setPadding(dp(8), dp(8), dp(8), dp(24))
+                  root.addView(subtitle, LinearLayout.LayoutParams(-1, -2))
+
+                  micButton = Button(this)
+                  micButton.text = "🎤  Bolo"
+                  micButton.textSize = 20f
+                  micButton.setTextColor(Color.WHITE)
+                  micButton.background = pill("#7B2FF7")
+                  micButton.setOnClickListener { toggleListening() }
+                  root.addView(micButton, LinearLayout.LayoutParams(-1, dp(64)))
+
+                  val stop = Button(this)
+                  stop.text = "Chup karo (Stop)"
+                  stop.setTextColor(Color.WHITE)
+                  stop.background = pill("#3A3F6B")
+                  stop.setOnClickListener { tts.stop(); subtitle.text = "Theek hai, chup." }
+                  val lp = LinearLayout.LayoutParams(-1, dp(52))
+                  lp.topMargin = dp(12)
+                  root.addView(stop, lp)
+
+                  setContentView(root)
+              }
+
+              private fun pill(color: String): GradientDrawable {
+                  val g = GradientDrawable()
+                  g.setColor(Color.parseColor(color))
+                  g.cornerRadius = dp(32).toFloat()
+                  return g
+              }
+
+              private fun isOnline(): Boolean {
+                  val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+                  val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
+                  return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+              }
+
+              private fun refreshStatus() {
+                  statusText.text = if (isOnline()) "● Online" else "● Offline"
+                  micIndicator.text = if (listening) "🔴 MIC ON" else "Mic off"
+                  micIndicator.setTextColor(if (listening) Color.parseColor("#FF4D6D") else Color.GRAY)
+                  micButton.text = if (listening) "⏹  Sun rahi hoon..." else "🎤  Bolo"
+              }
+
+              override fun onInit(status: Int) {
+                  if (status != TextToSpeech.SUCCESS) {
+                      subtitle.text = "Voice engine start nahi hua."
+                      return
+                  }
+                  val r = tts.setLanguage(Locale("hi", "IN"))
+                  if (r == TextToSpeech.LANG_MISSING_DATA || r == TextToSpeech.LANG_NOT_SUPPORTED) {
+                      subtitle.text = "Hindi voice phone mein install nahi hai. Settings > Text-to-speech se Hindi voice download karo."
+                  } else {
+                      ttsReady = true
+                      say("Namaste! Main Riya hoon. Main aapki kya help karun?")
+                  }
+              }
+
+              private fun say(text: String) {
+                  subtitle.text = text
+                  if (ttsReady) tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "riya")
+              }
+
+              private fun toggleListening() {
+                  if (listening) { stopListening(); return }
+                  if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                      requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+                      return
+                  }
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      say("Is phone par speech recognition available nahi hai.")
+                      return
+                  }
+                  tts.stop()
+                  recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+                  recognizer?.setRecognitionListener(object : RecognitionListener {
+                      override fun onReadyForSpeech(p: Bundle?) {}
+                      override fun onBeginningOfSpeech() {}
+                      override fun onRmsChanged(v: Float) {}
+                      override fun onBufferReceived(b: ByteArray?) {}
+                      override fun onEndOfSpeech() {}
+                      override fun onEvent(t: Int, p: Bundle?) {}
+                      override fun onPartialResults(p: Bundle?) {
+                          val t = p?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                          if (t != null) subtitle.text = t
+                      }
+                      override fun onResults(r: Bundle?) {
+                          stopListening()
+                          val t = r?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
+                          if (t.isNullOrBlank()) say("Mujhe kuch sunai nahi diya.") else handle(t)
+                      }
+                      override fun onError(e: Int) {
+                          stopListening()
+                          say("Samajh nahi aaya, dobara bolo. (error $e)")
+                      }
+                  })
+                  val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "hi-IN")
+                  i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                  recognizer?.startListening(i)
+                  listening = true
+                  subtitle.text = "Sun rahi hoon..."
+                  refreshStatus()
+              }
+
+              private fun stopListening() {
+                  listening = false
+                  recognizer?.destroy()
+                  recognizer = null
+                  refreshStatus()
+              }
+
+              private fun firstNumber(s: String): Int? =
+                  Regex("\\d+").find(s)?.value?.toIntOrNull()
+
+              private fun handle(raw: String) {
+                  subtitle.text = raw
+                  var t = raw.lowercase(Locale.getDefault())
+                  for ((k, v) in aliases) t = t.replace(k, v)
+
+                  when {
+                      t.contains("timer") || t.contains("टाइमर") -> {
+                          val n = firstNumber(t)
+                          if (n == null) { say("Kitne minute ka timer lagaun?"); return }
+                          val secs = if (t.contains("second") || t.contains("सेकंड")) n else n * 60
+                          val i = Intent(AlarmClock.ACTION_SET_TIMER)
+                              .putExtra(AlarmClock.EXTRA_LENGTH, secs)
+                              .putExtra(AlarmClock.EXTRA_MESSAGE, "RIYA timer")
+                              .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                          if (i.resolveActivity(packageManager) != null) {
+                              startActivity(i)
+                              say("Theek hai, $n ${if (secs == n) "second" else "minute"} ka timer laga diya.")
+                          } else say("Is phone par timer app nahi mila.")
+                      }
+                      t.contains("alarm") || t.contains("अलार्म") -> {
+                          val n = firstNumber(t)
+                          if (n == null || n > 23) { say("Kitne baje ka alarm lagaun? Jaise: alarm 7 baje."); return }
+                          val i = Intent(AlarmClock.ACTION_SET_ALARM)
+                              .putExtra(AlarmClock.EXTRA_HOUR, n)
+                              .putExtra(AlarmClock.EXTRA_MINUTES, 0)
+                              .putExtra(AlarmClock.EXTRA_MESSAGE, "RIYA alarm")
+                          if (i.resolveActivity(packageManager) != null) {
+                              startActivity(i)
+                              say("Clock app khul gayi hai. $n baje ka alarm check karke save kar lijiye.")
+                          } else say("Is phone par alarm app nahi mila.")
+                      }
+                      t.contains("time") || t.contains("samay") || t.contains("baje hain") || t.contains("समय") || t.contains("टाइम") -> {
+                          val now = SimpleDateFormat("h:mm a", Locale.ENGLISH).format(Date())
+                          say("Abhi samay hai $now.")
+                      }
+                      t.contains("khol") || t.contains("open") || t.contains("खोल") -> openApp(t)
+                      t.contains("good morning") || t.contains("namaste") || t.contains("hello") || t.contains("नमस्ते") || t.contains("हेलो") ->
+                          say("Namaste! Aaj aapka din achha rahe. Main aapki kya help karun?")
+                      else -> say("Yeh command mujhe abhi nahi aata. Aap bol sakte ho: timer, alarm, samay, ya koi app kholo.")
+                  }
+              }
+
+              private fun openApp(text: String) {
+                  val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  val apps = packageManager.queryIntentActivities(main, 0)
+                  for (a in apps) {
+                      val label = a.loadLabel(packageManager).toString().lowercase(Locale.getDefault())
+                      if (label.length >= 3 && text.contains(label)) {
+                          val li = packageManager.getLaunchIntentForPackage(a.activityInfo.packageName)
+                          if (li != null) {
+                              startActivity(li)
+                              say("${a.loadLabel(packageManager)} khol diya.")
+                              return
+                          }
+                      }
+                  }
+                  say("Mujhe woh app nahi mila. App ka naam English mein bolo, jaise: YouTube kholo.")
+              }
+
+              override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+                  super.onRequestPermissionsResult(code, perms, res)
+                  if (res.isNotEmpty() && res[0] == PackageManager.PERMISSION_GRANTED) {
+                      say("Mic permission mil gayi. Ab mic dabao.")
+                  } else say("Mic permission ke bina main sun nahi sakti.")
+              }
+
+              override fun onDestroy() {
+                  recognizer?.destroy()
+                  tts.stop(); tts.shutdown()
+                  super.onDestroy()
+              }
+          }
+          RIYAEOF
+      - name: Build APK
+        working-directory: riya
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RIYA-AI-APK
+          path: riya/app/build/outputs/apk/debug/app-debug.apk
